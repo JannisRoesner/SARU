@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { unzipSync } from 'fflate'
 import { oeffentlicheFehlermeldung } from '#shared/utils/public-error'
 import { createLogger } from '../utils/logger'
+import { entferneNullbytes } from '../utils/nullbytes'
 import { loadPdfjs } from '../utils/pdfjs'
 import { extensionOf, resolveStoragePath } from './storage.service'
 import { convertOfficeFileToPdf } from './office-convert.service'
@@ -265,7 +266,8 @@ function xmlToText(xml: string): string {
 }
 
 function truncate(text: string): string {
-  const normalized = text.replace(/\r\n/g, '\n').normalize('NFC').trim()
+  // Nullbytes (aus manchen PDFs) kann PostgreSQL weder in text noch in jsonb speichern.
+  const normalized = entferneNullbytes(text).replace(/\r\n/g, '\n').normalize('NFC').trim()
   return normalized.length > MAX_TEXT_LENGTH ? normalized.slice(0, MAX_TEXT_LENGTH) : normalized
 }
 
