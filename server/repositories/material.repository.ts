@@ -309,7 +309,7 @@ function whereClause(filters: MaterialFilters): SQL {
 function orderClause(sort: MaterialSort, ids?: string[]): SQL {
   switch (sort) {
     case 'titel':
-      return sql`m.title asc`
+      return sql`m.title collate "natuerlich" asc`
     case 'datum_alt':
       return sql`m.created_at asc`
     case 'zuletzt_verwendet':
@@ -635,7 +635,7 @@ export async function listLehrwerkInhalt(
         on r.from_material_id = m.id
        and r.to_material_id = ${lehrwerkId}::uuid
        and r.relation_type = 'gehoert_zu'
-      order by m.material_type, m.title`,
+      order by m.material_type, m.title collate "natuerlich"`,
   )
   return (rows as unknown as LehrwerkInhaltItem[]).map(mapGradeLevels)
 }

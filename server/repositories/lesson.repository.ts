@@ -129,7 +129,7 @@ function whereClause(filters: LessonFilters): SQL {
 function orderClause(sort: LessonSort, ids?: string[]): SQL {
   switch (sort) {
     case 'titel':
-      return sql`l.title asc`
+      return sql`l.title collate "natuerlich" asc`
     case 'datum_alt':
       return sql`l.date asc nulls last, l.created_at asc`
     case 'zuletzt_bearbeitet':
