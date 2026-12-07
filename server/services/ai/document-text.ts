@@ -2,6 +2,7 @@ import { writeFile, readFile } from 'node:fs/promises'
 import { PDFDocument } from 'pdf-lib'
 import { oeffentlicheFehlermeldung } from '#shared/utils/public-error'
 import { createLogger } from '../../utils/logger'
+import { entferneNullbytes } from '../../utils/nullbytes'
 import {
   extractText,
   extractTextFromStorage,
@@ -286,7 +287,8 @@ async function extractTextViaVision(
 }
 
 function truncate(text: string): string {
-  const normalized = text.replace(/\r\n/g, '\n').normalize('NFC').trim()
+  // Nullbytes kann PostgreSQL weder in text noch in jsonb speichern.
+  const normalized = entferneNullbytes(text).replace(/\r\n/g, '\n').normalize('NFC').trim()
   return normalized.length > MAX_TEXT_LENGTH
     ? normalized.slice(0, MAX_TEXT_LENGTH)
     : normalized
