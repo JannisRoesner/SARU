@@ -282,6 +282,22 @@ describe('Materialverwaltung', () => {
     expect(withArchived.total).toBe(2)
   })
 
+  it('sortiert Titel natürlich, Zahlen nach ihrem Wert', async () => {
+    const titel = ['29.1 Synapsen', '28.4 Ruhepotenzial', '2.8 Mitose', '3.1 Zellzyklus', 'Kapitel 10', 'Kapitel 9']
+    const lehrwerk = await createMaterial({ title: 'Natura Neurobiologie', materialType: 'lehrwerk' }, userId)
+    for (const t of titel) {
+      const id = await createMaterial({ title: t, materialType: 'arbeitsblatt' }, userId)
+      await addRelation(id, lehrwerk, 'gehoert_zu')
+    }
+    const erwartet = ['2.8 Mitose', '3.1 Zellzyklus', '28.4 Ruhepotenzial', '29.1 Synapsen', 'Kapitel 9', 'Kapitel 10']
+
+    const liste = await listMaterials({ filters: { materialTypes: ['arbeitsblatt'] }, sort: 'titel' })
+    expect(liste.items.map((m) => m.title)).toEqual(erwartet)
+
+    const inhalt = await listLehrwerkInhalt(lehrwerk)
+    expect(inhalt.map((m) => m.title)).toEqual(erwartet)
+  })
+
   it('filtert kombinierbar nach Fach, Jahrgang, Art und Favorit', async () => {
     const bio = await getOrCreateSubject('Biologie')
     const deutsch = await getOrCreateSubject('Deutsch')

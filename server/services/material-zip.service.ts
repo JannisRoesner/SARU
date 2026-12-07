@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { gruppiereLehrwerkInhalt } from '#shared/utils/lehrwerk'
-import { and, asc, desc, eq, inArray, or } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { Zip, ZipPassThrough } from 'fflate'
 import { useDatabase } from '../database/client'
 import { materialAssets, materialRelations, materials, materialVariants } from '../database/schema'
@@ -107,7 +107,7 @@ export async function sammleZipEintraege(
       .innerJoin(materials, eq(materialVariants.materialId, materials.id))
       .where(and(inArray(materials.id, gruppe.ids), eq(materialAssets.kind, 'datei')))
       .orderBy(
-        asc(materials.title),
+        sql`${materials.title} collate "natuerlich"`,
         desc(materialVariants.isDefault),
         asc(materialVariants.sortOrder),
         asc(materialAssets.role),

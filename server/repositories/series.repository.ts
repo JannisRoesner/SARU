@@ -141,7 +141,7 @@ export async function listSeries(
 function orderClauseAlias(sort: SeriesSort): string {
   switch (sort) {
     case 'titel':
-      return 's.title asc'
+      return 's.title collate "natuerlich" asc'
     case 'datum_alt':
       return 's."startDate" asc nulls last'
     case 'fortschritt':
