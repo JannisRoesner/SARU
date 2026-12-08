@@ -26,17 +26,20 @@ const query = computed(() => ({
   materialTypes: 'lehrwerk',
 }))
 
-const { data, status, error, refresh } = await useFetch<
-  Paginated<MaterialSummary> & { query: string | null }
->('/api/materials', { query, watch: [query] })
-
-const { data: facetten } = await useFetch<MaterialFacets>('/api/materials/facets', {
-  query: computed(() => ({
-    materialTypes: 'lehrwerk',
-    onlyFavorites: nurFavoriten.value || undefined,
-    includeArchived: archiviert.value || undefined,
-  })),
-})
+// Parallel statt nacheinander laden – beide Anfragen sind voneinander unabhängig.
+const [{ data, status, error, refresh }, { data: facetten }] = await Promise.all([
+  useFetch<Paginated<MaterialSummary> & { query: string | null }>('/api/materials', {
+    query,
+    watch: [query],
+  }),
+  useFetch<MaterialFacets>('/api/materials/facets', {
+    query: computed(() => ({
+      materialTypes: 'lehrwerk',
+      onlyFavorites: nurFavoriten.value || undefined,
+      includeArchived: archiviert.value || undefined,
+    })),
+  }),
+])
 
 const { favoritSetzen } = useMaterialAktionen(() => refresh())
 

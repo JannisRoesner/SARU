@@ -12,7 +12,8 @@ if (route.query.typ === 'lehrwerk') {
   await navigateTo('/lehrwerke', { replace: true })
 }
 const { darfAnlegen } = useSitzung()
-const { fachOptionen } = useTaxonomie()
+// Nur die Fächer – die vollständige Taxonomie (alle Schlagwörter, Themen …) braucht die Liste nicht.
+const { fachOptionen } = useFaecher()
 
 const suche = ref(String(route.query.q ?? ''))
 const sort = ref(String(route.query.sort ?? 'datum_neu'))
@@ -35,17 +36,20 @@ const query = computed(() => ({
   subjectIds: fachId.value || undefined,
 }))
 
-const { data, status, error, refresh } = await useFetch<
-  Paginated<MaterialSummary> & { query: string | null }
->('/api/materials', { query, watch: [query] })
-
-const { data: facetten } = await useFetch<MaterialFacets>('/api/materials/facets', {
-  query: computed(() => ({
-    onlyFavorites: nurFavoriten.value || undefined,
-    includeArchived: archiviert.value || undefined,
-    excludeMaterialTypes: 'lehrwerk',
-  })),
-})
+// Parallel statt nacheinander laden – beide Anfragen sind voneinander unabhängig.
+const [{ data, status, error, refresh }, { data: facetten }] = await Promise.all([
+  useFetch<Paginated<MaterialSummary> & { query: string | null }>('/api/materials', {
+    query,
+    watch: [query],
+  }),
+  useFetch<MaterialFacets>('/api/materials/facets', {
+    query: computed(() => ({
+      onlyFavorites: nurFavoriten.value || undefined,
+      includeArchived: archiviert.value || undefined,
+      excludeMaterialTypes: 'lehrwerk',
+    })),
+  }),
+])
 
 const eintraege = computed(() => {
   const items = data.value?.items ?? []

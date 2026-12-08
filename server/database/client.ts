@@ -90,7 +90,7 @@ export function installiereNullbyteSchutz(client: postgres.Sql): void {
  * Oberfläche gut lesbar sind – diese Hilfsfunktion kapselt die nötige Umwandlung
  * an einer Stelle, statt sie über die Repositories zu verteilen.
  */
-export async function queryRows<T>(db: Database, query: SQL): Promise<T[]> {
+export async function queryRows<T>(db: Pick<Database, 'execute'>, query: SQL): Promise<T[]> {
   return (await db.execute(query)) as unknown as T[]
 }
 

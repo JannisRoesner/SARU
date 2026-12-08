@@ -77,6 +77,8 @@ export default defineNuxtConfig({
 
   nitro: {
     experimental: { asyncContext: true },
+    // JS/CSS vorab als .gz/.br ablegen; der Server liefert sie je nach Accept-Encoding aus.
+    compressPublicAssets: true,
     // Native Bindings und pdf.js-Assets nicht in Server-Chunks bündeln –
     // sonst scheitern dlopen / cMap-/Font-/WASM-Pfade im Produktionsimage.
     externals: {

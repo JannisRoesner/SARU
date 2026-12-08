@@ -106,6 +106,12 @@ function oeffnen(index: number) {
 
   if (eintrag.art === 'treffer') {
     const t = eintrag.treffer
+    // Die Live-Suche schreibt keinen Verlauf – erst ein gewählter Treffer zählt als Suche.
+    const query = eingabe.value.trim()
+    void $fetch('/api/search/verlauf', {
+      method: 'POST',
+      body: { q: query, anzahl: treffer.value.length },
+    }).catch(() => undefined)
     offen.value = false
     if (t.entityType === 'material') {
       const typ = (t.datensatz as { materialType?: string } | undefined)?.materialType

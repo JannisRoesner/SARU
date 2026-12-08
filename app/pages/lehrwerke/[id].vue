@@ -15,17 +15,16 @@ const { darfObjekt, darfTeilen, darfAnlegen } = useSitzung()
 const teilenOffen = ref(false)
 const { aufruf } = useApi()
 
-const { data, status, error, refresh } = await useFetch<MaterialDetail>(
-  () => `/api/materials/${id.value}`,
-)
+// Lehrwerk und Inhalt parallel laden statt nacheinander.
+const [{ data, status, error, refresh }, { data: inhaltDaten, refresh: inhaltLaden }] = await Promise.all([
+  useFetch<MaterialDetail>(() => `/api/materials/${id.value}`),
+  useFetch<{ items: LehrwerkInhaltItem[] }>(() => `/api/materials/${id.value}/inhalt`, {
+    default: () => ({ items: [] }),
+  }),
+])
 
 /** Bearbeiten mit allgemeinem Recht oder – für Beitragende – am eigenen Inhalt. */
 const darfBearbeiten = computed(() => darfObjekt(data.value?.ownerId))
-
-const { data: inhaltDaten, refresh: inhaltLaden } = await useFetch<{ items: LehrwerkInhaltItem[] }>(
-  () => `/api/materials/${id.value}/inhalt`,
-  { default: () => ({ items: [] }) },
-)
 
 useHead({ title: () => data.value?.title ?? 'Lehrwerk' })
 

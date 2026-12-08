@@ -14,6 +14,8 @@ function fakeVector(input: string | { type: 'image' }): number[] {
   const text = typeof input === 'string' ? input : ''
   if (typeof input !== 'string' || /query: Essen|Kartoffelsuppe/.test(text)) vector[0] = 1
   else if (/Essensplan/.test(text)) vector[2] = 1
+  // Unsinn zeigt in eine eigene Richtung – kein Dokument ist ihm ähnlich.
+  else if (/query: Quatsch/.test(text)) vector[3] = 1
   else vector[1] = 1
   return vector
 }
@@ -100,9 +102,36 @@ describe('Vektorsuche', () => {
     const result = await search('Essen')
 
     expect(result.hits[0]!.title).toBe('Kartoffelsuppe kochen')
-    // Die Wortübereinstimmung zählt nicht mehr – der Essensplan landet bei den übrigen Treffern.
+    // Die Wortübereinstimmung zählt nicht mehr, und semantisch ist der Essensplan der
+    // Anfrage nicht ähnlich genug – er fällt unter die Relevanzschwelle.
     const essensplan = result.hits.find((hit) => hit.title === 'Essensplan für die Klassenfahrt')
-    expect(essensplan?.matchedIn).not.toContain('titel')
+    expect(essensplan).toBeUndefined()
+  })
+
+  it('liefert bei Unsinn keine Vektortreffer unterhalb der Relevanzschwelle', async () => {
+    await prepare(false)
+    const result = await search('Quatsch')
+
+    // Früher kam jedes Material als „Vektortreffer“ zurück.
+    expect(result.hits).toHaveLength(0)
+    expect(result.totalCandidates).toBe(0)
+  })
+
+  it('zählt im reinen Vektormodus nur relevante Treffer', async () => {
+    await prepare(true)
+    const result = await search('Essen')
+
+    expect(result.hits.map((hit) => hit.title)).toEqual(['Kartoffelsuppe kochen'])
+    expect(result.hits[0]!.usedVectorSearch).toBe(true)
+  })
+
+  it('kann Textausschnitte und Fundstellen weglassen, ohne die Reihenfolge zu ändern', async () => {
+    await prepare(false)
+    const mit = await search('Essen')
+    const ohne = await search('Essen', { details: false })
+
+    expect(ohne.hits.map((hit) => hit.entityId)).toEqual(mit.hits.map((hit) => hit.entityId))
+    expect(ohne.hits.every((hit) => hit.snippet === null)).toBe(true)
   })
 
   it('fällt im reinen Vektormodus ohne Anfragevektor auf die Volltextsuche zurück', async () => {

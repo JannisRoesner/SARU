@@ -15,7 +15,8 @@ export default defineEventHandler(async (event) => {
   // Filter und die gewählte Sortierung an.
   const hasQuery = Boolean(q?.trim())
   if (hasQuery) {
-    const outcome = await search(q!, { entityTypes: ['material'], limit: 500 })
+    // Nur die Reihenfolge zählt – Textausschnitte würden hier verworfen.
+    const outcome = await search(q!, { entityTypes: ['material'], limit: 500, details: false })
     if (!outcome.idsByType.material.length) {
       return { items: [], total: 0, page, pageSize, pageCount: 0, query: q }
     }

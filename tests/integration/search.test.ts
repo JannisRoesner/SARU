@@ -54,6 +54,26 @@ describe('Hybride Suche', () => {
     expect(result.hits[0]!.title).toBe('Endometriose verstehen')
   })
 
+  it('findet Tippfehler auch in langen Titeln über die Wort-Ähnlichkeit', async () => {
+    await createMaterial({ title: '2.8 Ein Modellversuch erklärt die Mitose im Unterricht' }, userId)
+    await createMaterial({ title: 'Aufbau des Auges' }, userId)
+    await waitForIndex()
+
+    // Zum ganzen Titel ist „Mitoze“ kaum ähnlich, zum Wort „Mitose“ sehr.
+    const result = await search('Mitoze')
+    expect(result.hits.map((hit) => hit.title)).toEqual([
+      '2.8 Ein Modellversuch erklärt die Mitose im Unterricht',
+    ])
+    expect(result.hits[0]!.matchedIn).toContain('titel')
+  })
+
+  it('findet zu Unsinn nichts', async () => {
+    await createMaterial({ title: 'Aufbau des Auges' }, userId)
+    await waitForIndex()
+
+    expect((await search('qwertz uiop')).hits).toHaveLength(0)
+  })
+
   it('durchsucht Metadaten wie Fach, Schlagwörter und Autor', async () => {
     const subjectId = await getOrCreateSubject('Biologie')
     await createMaterial(

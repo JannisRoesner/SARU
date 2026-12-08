@@ -109,3 +109,22 @@ export function useTaxonomie() {
     fach,
   }
 }
+
+/**
+ * Nur die Fächer – für Seiten, die keine weiteren Auswahllisten brauchen. Die volle
+ * Taxonomie enthält alle Schlagwörter, Themen und Kompetenzen und wächst mit jeder
+ * KI-Verschlagwortung; im Seiten-Payload kostet sie schnell Hunderte Kilobyte.
+ */
+export function useFaecher() {
+  // Ist die volle Taxonomie schon geladen, reicht sie.
+  const { data: voll } = useNuxtData<Taxonomie>('taxonomie')
+  const { data } = useFetch<Fach[]>('/api/taxonomy/subjects', {
+    key: 'faecher',
+    default: () => [],
+    immediate: !voll.value?.subjects?.length,
+  })
+
+  const faecher = computed(() => (voll.value?.subjects?.length ? voll.value.subjects : data.value) ?? [])
+  const fachOptionen = computed(() => faecher.value.map((f) => ({ value: f.id, label: f.name })))
+  return { faecher, fachOptionen }
+}

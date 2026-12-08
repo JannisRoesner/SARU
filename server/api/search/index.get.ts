@@ -21,7 +21,7 @@ const MAX_ABBILDUNGEN_NEBENBEI = 24
  */
 export default defineEventHandler(async (event) => {
   const user = await requireUser(event)
-  const { q, entityTypes, limit } = readValidatedQuery(event, searchSchema)
+  const { q, entityTypes, limit, merken } = readValidatedQuery(event, searchSchema)
 
   if (!q.trim()) {
     return { query: q, treffer: [], abbildungen: [], anzahl: 0, vektorsucheAktiv: false }
@@ -66,7 +66,9 @@ export default defineEventHandler(async (event) => {
   const treffer = mitDatensatz(outcome.hits).slice(0, limit)
   const bildTreffer = bilderOutcome ? mitDatensatz(bilderOutcome.hits) : []
 
-  await recordSearch(user.id, q, treffer.length + bildTreffer.length)
+  // Live-Suchen (Palette, Tippen auf der Ergebnisseite) landen nicht im Verlauf,
+  // sonst stünden dort lauter Wortanfänge.
+  if (merken) await recordSearch(user.id, q, treffer.length + bildTreffer.length)
 
   return {
     query: q,

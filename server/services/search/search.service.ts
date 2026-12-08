@@ -6,6 +6,13 @@ import { createLogger } from '../../utils/logger'
 import { createEmbeddings } from '../ai/client'
 import { aiVerbindung, getAiSettings, type AiSettings } from '../settings.service'
 import type { IndexEntityType } from './indexer'
+import {
+  MAX_NUR_VEKTOR_TREFFER,
+  vektorSchwelleFuer,
+  vektorTrefferAuswaehlen,
+  type VektorKandidat,
+  type VektorTreffer,
+} from './vektor-schwelle'
 
 const log = createLogger('search')
 
@@ -24,10 +31,15 @@ export interface SearchHit {
 
 export interface SearchOptions {
   entityTypes?: IndexEntityType[]
-  /** Wie viele Kandidaten pro Entitätstyp geliefert werden. */
+  /** Wie viele Treffer höchstens geliefert werden. */
   limit?: number
   /** Semantische Suche überspringen (z. B. für Autovervollständigung). */
   skipVector?: boolean
+  /**
+   * Textausschnitt und Fundstellen (`snippet`, `matchedIn`) berechnen. Kostet je Treffer
+   * spürbar Zeit; wer nur die Reihenfolge braucht (Materialliste), schaltet es ab.
+   */
+  details?: boolean
 }
 
 export interface SearchOutcome {
@@ -50,21 +62,46 @@ const WEIGHTS = { fts: 1, trigram: 0.5, vector: 0.9 }
 /** Dämpfungskonstante der RRF – üblich ist 60. */
 const RRF_K = 60
 /**
- * Zusätzliches Gewicht für Vektortreffer, die deutlich ähnlicher sind als der
- * Durchschnitt der Kandidaten. Der beste Vektortreffer zählt so bis zu dreifach,
+ * Zusätzliches Gewicht für Vektortreffer, die deutlich über der Relevanzgrenze liegen
+ * (siehe `vektor-schwelle.ts`). Der beste Vektortreffer zählt so bis zu dreifach,
  * damit klar passende Inhalte nicht hinter bloßen Wortübereinstimmungen landen.
  */
 const VECTOR_BOOST = 2
+/** Ab dieser Trigramm-Ähnlichkeit (ganzer Titel) zählt ein Titel als Tippfehler-Treffer. */
+const TRIGRAM_SCHWELLE = 0.15
+/**
+ * Ab dieser Wort-Ähnlichkeit zählt ein Titel, in dem ein Wort der Anfrage ähnelt –
+ * „Mitoze“ in „2.8 Ein Modellversuch erklärt die Mitose“. Die Ähnlichkeit zum ganzen
+ * Titel ist bei langen Titeln zu klein. Gemessen: Unsinns- und themenfremde Anfragen
+ * treffen bei 0,5 keinen einzigen Titel. Nur für kurze Anfragen – bei Sätzen findet
+ * die Wort-Ähnlichkeit nichts, kostet aber ~25 ms.
+ */
+const WORT_TRIGRAM_SCHWELLE = 0.5
+const WORT_TRIGRAM_MAX_WOERTER = 2
+/**
+ * So viele Abschnitte holt die Nächste-Nachbarn-Suche über den HNSW-Index, bevor
+ * nach Einträgen gruppiert wird. Lange Dokumente belegen viele Plätze mit eigenen
+ * Abschnitten, daher mindestens 200. Mehr als 400 bringt nach der Relevanzschwelle
+ * kaum zusätzliche Treffer; ab ~1.000 weicht der Planer zudem auf einen Seq-Scan aus.
+ */
+const VEKTOR_KANDIDATEN = { min: 200, max: 400, jeTreffer: 2 }
+/**
+ * Suchbreite im HNSW-Graphen. Gemessen: Bei vielen fast gleichen Vektoren (Kopien,
+ * Varianten) fanden 80 nur 7 der 10 nächsten Einträge, 400 alle zehn – für ~3 ms.
+ */
+const HNSW_EF_SEARCH = 400
 
 /** Kleiner Zwischenspeicher für Anfragevektoren, damit Tippen nicht jedes Mal kostet. */
-const embeddingCache = new Map<string, { vector: number[]; model: string }>()
+const embeddingCache = new Map<string, Promise<{ vector: number[]; model: string } | null>>()
 const EMBEDDING_CACHE_MAX = 200
 
-async function embedQuery(
+function embedQuery(
   settings: AiSettings,
   query: string,
 ): Promise<{ vector: number[]; model: string } | null> {
-  if (!settings.enabled || !settings.embeddingsEnabled || !settings.embeddingModel) return null
+  if (!settings.enabled || !settings.embeddingsEnabled || !settings.embeddingModel) {
+    return Promise.resolve(null)
+  }
 
   const verbindung = aiVerbindung(settings, 'embedding')
   const modelName = resolveEmbeddingModel(verbindung.provider, settings.embeddingModel)
@@ -75,25 +112,47 @@ async function embedQuery(
   const cached = embeddingCache.get(key)
   if (cached) return cached
 
-  try {
-    const [vector] = await createEmbeddings(
-      settings,
-      [embeddingQueryInput(modelName, query)],
-      EMBEDDING_DIMENSIONS,
-    )
-    if (!vector) return null
-
-    if (embeddingCache.size >= EMBEDDING_CACHE_MAX) {
-      embeddingCache.delete(embeddingCache.keys().next().value as string)
+  // Die laufende Anfrage selbst wird gemerkt: Parallele Suchen (Treffer + Bilder)
+  // teilen sich so einen einzigen Aufruf des Embedding-Servers.
+  const entry = (async () => {
+    try {
+      const [vector] = await createEmbeddings(
+        settings,
+        [embeddingQueryInput(modelName, query)],
+        EMBEDDING_DIMENSIONS,
+      )
+      return vector ? { vector, model } : null
+    } catch (error) {
+      // Die lexikalische Suche funktioniert weiter – Semantik ist nur eine Zutat.
+      log.warn('Anfragevektor konnte nicht erzeugt werden, Suche läuft ohne Semantik weiter', error)
+      return null
     }
-    const entry = { vector, model }
-    embeddingCache.set(key, entry)
-    return entry
-  } catch (error) {
-    // Die lexikalische Suche funktioniert weiter – Semantik ist nur eine Zutat.
-    log.warn('Anfragevektor konnte nicht erzeugt werden, Suche läuft ohne Semantik weiter', error)
-    return null
+  })()
+  if (embeddingCache.size >= EMBEDDING_CACHE_MAX) {
+    embeddingCache.delete(embeddingCache.keys().next().value as string)
   }
+  embeddingCache.set(key, entry)
+  // Fehlschläge nicht merken – beim nächsten Tastendruck erneut versuchen.
+  void entry.then((result) => {
+    if (!result && embeddingCache.get(key) === entry) embeddingCache.delete(key)
+  })
+  return entry
+}
+
+/**
+ * Ob pgvector den iterativen Index-Scan kennt (ab 0.8). Ohne ihn liefert der
+ * HNSW-Index bei Filtern (Typ, Modell) unter Umständen zu wenige Nachbarn.
+ * Das Laden des Typs `vector` lädt die Bibliothek und damit ihre Einstellungen.
+ */
+let iterativerScan: Promise<boolean> | undefined
+function unterstuetztIterativenScan(db: Database): Promise<boolean> {
+  iterativerScan ??= queryRows<{ wert: string | null }>(
+    db,
+    sql`select current_setting('hnsw.iterative_scan', true) as wert from (select '[1]'::vector) as geladen`,
+  )
+    .then((rows) => rows[0]?.wert != null)
+    .catch(() => false)
+  return iterativerScan
 }
 
 interface RawHit {
@@ -121,6 +180,7 @@ export async function search(
   if (!trimmed) return EMPTY_OUTCOME
 
   const limit = Math.min(500, Math.max(1, options.limit ?? 200))
+  const details = options.details ?? true
   const types = options.entityTypes?.length
     ? options.entityTypes
     : (['material', 'unterrichtsstunde', 'reihe', 'abbildung'] as IndexEntityType[])
@@ -128,131 +188,198 @@ export async function search(
   const settings = await getAiSettings()
   const queryEmbedding = options.skipVector ? null : await embedQuery(settings, trimmed)
   const queryVector = queryEmbedding?.vector ?? null
-  const vectorLiteral = queryVector ? `[${queryVector.join(',')}]` : null
   const vectorModel = queryEmbedding?.model ?? null
   // Ohne Anfragevektor (Modell nicht erreichbar, Autovervollständigung) bleibt
   // die Volltextsuche auch im reinen Vektormodus aktiv, damit die Suche nie leer läuft.
   const lexical = !(settings.vectorOnlySearch && queryVector)
+  const iterativ = queryVector ? await unterstuetztIterativenScan(db) : false
 
-  const rows = await queryRows<RawHit>(db, 
-    sql`
-    with parameter as (
-      select
-        websearch_to_tsquery('german', ${trimmed}) as tsq,
-        ${trimmed}::text as raw,
-        array[${sql.join(
-          types.map((type) => sql`${type}`),
-          sql`, `,
-        )}]::search_entity_type[] as types
-    ),
-    -- 1. Lexikalische Volltextsuche mit deutscher Stammformreduktion.
-    fts as (
-      select d.entity_type, d.entity_id,
-        max(ts_rank_cd(d.tsv, p.tsq)) as score,
-        (array_agg(d.id order by ts_rank_cd(d.tsv, p.tsq) desc))[1] as best_document
-      from search_documents d, parameter p
-      where ${lexical}::boolean and d.entity_type = any(p.types) and d.tsv @@ p.tsq
-        -- Seitenbilder tragen nur Titel und Metadaten von Abschnitt 0 – doppelt zählen bringt nichts.
-        and d.image_source is null
-      group by d.entity_type, d.entity_id
-      order by score desc
-      limit ${limit}
-    ),
-    -- 2. Trigramm-Ähnlichkeit auf dem Titel fängt Tippfehler und Wortteile ab.
-    trigram as (
-      select d.entity_type, d.entity_id,
-        max(similarity(d.title, p.raw)) as score,
-        (array_agg(d.id order by similarity(d.title, p.raw) desc))[1] as best_document
-      from search_documents d, parameter p
-      where ${lexical}::boolean and d.entity_type = any(p.types) and d.chunk_index = 0
-        and similarity(d.title, p.raw) > 0.15
-      group by d.entity_type, d.entity_id
-      order by score desc
-      limit ${limit}
-    ),
-    -- 3. Semantische Nachbarschaft, nur wenn ein Anfragevektor vorliegt.
-    vector as (
-      select d.entity_type, d.entity_id,
-        max(1 - (d.embedding <=> ${vectorLiteral}::vector)) as score,
-        (array_agg(d.id order by (d.embedding <=> ${vectorLiteral}::vector) asc))[1] as best_document
-      from search_documents d, parameter p
-      where ${vectorLiteral}::text is not null
-        and d.entity_type = any(p.types) and d.embedding is not null
-        -- Vektoren verschiedener Modelle sind nicht vergleichbar.
-        and d.embedding_model = ${vectorModel}::text
-      group by d.entity_type, d.entity_id
-      order by score desc
-      limit ${limit}
-    ),
-    -- Wie deutlich ein Vektortreffer über dem Durchschnitt der Kandidaten liegt (0 … 1).
-    -- Quadriert, damit nur wirklich starke Treffer nennenswert profitieren.
-    vector_strength as (
-      select entity_type, entity_id, best_document, score,
-        case when max(score) over w > avg(score) over w
-          then power(greatest(0, (score - avg(score) over w) / (max(score) over w - avg(score) over w)), 2)
-          else 0
-        end as strength
-      from vector
-      window w as (partition by entity_type)
-    ),
-    ranked as (
-      select entity_type, entity_id, best_document,
-        rank() over (partition by entity_type order by score desc) as position,
-        'fts' as source, 0::float8 as strength
-      from fts
-      union all
-      select entity_type, entity_id, best_document,
-        rank() over (partition by entity_type order by score desc), 'trigram', 0::float8
-      from trigram
-      union all
-      select entity_type, entity_id, best_document,
-        rank() over (partition by entity_type order by score desc), 'vector', strength::float8
-      from vector_strength
-    ),
-    fused as (
-      select entity_type, entity_id,
-        sum(
-          case source
-            when 'fts' then ${WEIGHTS.fts}::float8
-            when 'trigram' then ${WEIGHTS.trigram}::float8
-            else ${WEIGHTS.vector}::float8 * (1 + ${VECTOR_BOOST}::float8 * strength)
-          end / (${RRF_K}::float8 + position)
-        ) as score,
-        min(case when source = 'fts' then position end) as fts_rank,
-        min(case when source = 'trigram' then position end) as trigram_rank,
-        min(case when source = 'vector' then position end) as vector_rank,
-        (array_agg(best_document order by
-          case source when 'fts' then 0 when 'vector' then 1 else 2 end))[1] as best_document
-      from ranked
-      group by entity_type, entity_id
+  // Werte direkt als Parameter statt über eine CTE: Nur so sieht der Planer die
+  // Anfrage und schätzt Treffermengen (und damit die Indexwahl) richtig.
+  const typeArray = sql`array[${sql.join(
+    types.map((type) => sql`${type}`),
+    sql`, `,
+  )}]::search_entity_type[]`
+  const tsq = sql`websearch_to_tsquery('german', ${trimmed})`
+  const wortAehnlichkeit = trimmed.split(/\s+/).length <= WORT_TRIGRAM_MAX_WOERTER
+  const trigramScore = wortAehnlichkeit
+    ? sql`greatest(similarity(d.title, ${trimmed}), word_similarity(${trimmed}, d.title))`
+    : sql`similarity(d.title, ${trimmed})`
+  const trigramTreffer = wortAehnlichkeit
+    ? sql`(d.title % ${trimmed} or ${trimmed} <% d.title)`
+    : sql`d.title % ${trimmed}`
+
+  const rows = await db.transaction(async (tx) => {
+    // SET LOCAL gilt nur in dieser Transaktion und leakt nicht in den Verbindungspool.
+    await tx.execute(
+      sql`select set_config('pg_trgm.similarity_threshold', ${String(TRIGRAM_SCHWELLE)}, true),
+        set_config('pg_trgm.word_similarity_threshold', ${String(WORT_TRIGRAM_SCHWELLE)}, true)`,
     )
-    select
-      f.entity_type as "entityType",
-      f.entity_id as "entityId",
-      d.title,
-      f.score::float8 as score,
-      f.fts_rank::int as "ftsRank",
-      f.trigram_rank::int as "trigramRank",
-      f.vector_rank::int as "vectorRank",
-      d.source_label as "sourceLabel",
-      -- Ein Seitenbild hat keinen eigenen Text, der Metadatenauszug wäre irreführend.
-      case when d.image_source is null then
-        nullif(ts_headline('german', coalesce(nullif(d.content, ''), d.meta_text), p.tsq,
-          'StartSel=<mark>, StopSel=</mark>, MaxFragments=2, MaxWords=28, MinWords=8, FragmentDelimiter=" … "'
-        ), '')
-      end as snippet,
-      to_tsvector('german', d.title) @@ p.tsq as "titleMatch",
-      to_tsvector('german', d.meta_text) @@ p.tsq as "metaMatch",
-      to_tsvector('german', d.content) @@ p.tsq as "contentMatch",
-      d.image_source is not null as "imageMatch"
-    from fused f
-    join search_documents d on d.id = f.best_document
-    cross join parameter p
-    order by f.score desc
-    limit ${limit}`,
-  )
 
-  const hits: SearchHit[] = (rows as unknown as RawHit[]).map((row) => {
+    let vektorTreffer: VektorTreffer[] = []
+    if (queryVector && vectorModel) {
+      const kandidaten = Math.min(
+        VEKTOR_KANDIDATEN.max,
+        Math.max(VEKTOR_KANDIDATEN.min, limit * VEKTOR_KANDIDATEN.jeTreffer),
+      )
+      // ef_search ≥ Kandidatenzahl, sonst liefert der Index weniger Nachbarn als verlangt.
+      const ef = String(Math.max(kandidaten, HNSW_EF_SEARCH))
+      await tx.execute(
+        iterativ
+          ? sql`select set_config('hnsw.ef_search', ${ef}, true),
+              set_config('hnsw.iterative_scan', 'relaxed_order', true)`
+          : sql`select set_config('hnsw.ef_search', ${ef}, true)`,
+      )
+      const vectorLiteral = `[${queryVector.join(',')}]`
+      // Erst die nächsten Abschnitte über den HNSW-Index holen, dann gruppieren –
+      // gruppiert man vorher, muss PostgreSQL jeden Vektor der Tabelle lesen.
+      const nachbarn = await queryRows<VektorKandidat>(
+        tx,
+        sql`select d.id, d.entity_type as "entityType", d.entity_id as "entityId",
+            d.image_source is not null as bild,
+            1 - (d.embedding <=> ${vectorLiteral}::vector) as score
+          from search_documents d
+          -- Vektoren verschiedener Modelle sind nicht vergleichbar.
+          where d.embedding_model = ${vectorModel} and d.entity_type = any(${typeArray})
+          order by d.embedding <=> ${vectorLiteral}::vector
+          limit ${kandidaten}`,
+      )
+      vektorTreffer = vektorTrefferAuswaehlen(
+        nachbarn.map((row) => ({ ...row, score: Number(row.score) })),
+        vektorSchwelleFuer(vectorModel),
+        limit,
+      )
+    }
+
+    const vektorJson = JSON.stringify(
+      vektorTreffer.map((t) => ({
+        entity_type: t.entityType,
+        entity_id: t.entityId,
+        best_document: t.bestDocument,
+        score: t.score,
+        strength: t.strength,
+      })),
+    )
+
+    return queryRows<RawHit>(
+      tx,
+      sql`
+      with
+      -- 1. Lexikalische Volltextsuche mit deutscher Stammformreduktion.
+      --    Der Rang wird je Abschnitt nur einmal berechnet (bei häufigen Wörtern teuer).
+      fts as (
+        select entity_type, entity_id, best_document, score from (
+          select distinct on (d.entity_type, d.entity_id)
+            d.entity_type, d.entity_id, d.id as best_document,
+            ts_rank_cd(d.tsv, ${tsq}) as score
+          from search_documents d
+          where ${lexical}::boolean and d.entity_type = any(${typeArray}) and d.tsv @@ ${tsq}
+            -- Seitenbilder tragen nur Titel und Metadaten von Abschnitt 0 – doppelt zählen bringt nichts.
+            and d.image_source is null
+          order by d.entity_type, d.entity_id, score desc
+        ) as je_eintrag
+        order by score desc
+        limit ${limit}
+      ),
+      -- 2. Trigramm-Ähnlichkeit auf dem Titel fängt Tippfehler und Wortteile ab – zum ganzen
+      --    Titel (%) oder zu einem Wort darin (<%). Abschnitt 0 gibt es je Eintrag genau
+      --    einmal; beide Operatoren nutzen den Teilindex.
+      trigram as (
+        select d.entity_type, d.entity_id, d.id as best_document, ${trigramScore} as score
+        from search_documents d
+        where ${lexical}::boolean and d.entity_type = any(${typeArray}) and d.chunk_index = 0
+          and ${trigramTreffer}
+        order by score desc
+        limit ${limit}
+      ),
+      -- 3. Semantische Nachbarschaft – bereits gefiltert und gruppiert (siehe oben).
+      vector as (
+        select v.entity_type::search_entity_type as entity_type, v.entity_id, v.best_document,
+          v.score, v.strength
+        from jsonb_to_recordset(${vektorJson}::jsonb)
+          as v(entity_type text, entity_id uuid, best_document uuid, score float8, strength float8)
+      ),
+      ranked as (
+        select entity_type, entity_id, best_document,
+          rank() over (partition by entity_type order by score desc) as position,
+          'fts' as source, 0::float8 as strength
+        from fts
+        union all
+        select entity_type, entity_id, best_document,
+          rank() over (partition by entity_type order by score desc), 'trigram', 0::float8
+        from trigram
+        union all
+        select entity_type, entity_id, best_document,
+          rank() over (partition by entity_type order by score desc), 'vector', strength
+        from vector
+      ),
+      fused as (
+        select entity_type, entity_id,
+          sum(
+            case source
+              when 'fts' then ${WEIGHTS.fts}::float8
+              when 'trigram' then ${WEIGHTS.trigram}::float8
+              else ${WEIGHTS.vector}::float8 * (1 + ${VECTOR_BOOST}::float8 * strength)
+            end / (${RRF_K}::float8 + position)
+          ) as score,
+          min(case when source = 'fts' then position end) as fts_rank,
+          min(case when source = 'trigram' then position end) as trigram_rank,
+          min(case when source = 'vector' then position end) as vector_rank,
+          (array_agg(best_document order by
+            case source when 'fts' then 0 when 'vector' then 1 else 2 end))[1] as best_document
+        from ranked
+        group by entity_type, entity_id
+      ),
+      -- Treffer, die nur die Vektorsuche kennt, sind begrenzt (siehe MAX_NUR_VEKTOR_TREFFER).
+      begrenzt as (
+        select f.*,
+          case when fts_rank is null and trigram_rank is null then
+            row_number() over (partition by fts_rank is null and trigram_rank is null order by score desc)
+          end as nur_vektor_platz
+        from fused f
+      ),
+      auswahl as (
+        select * from begrenzt
+        where nur_vektor_platz is null or nur_vektor_platz <= ${MAX_NUR_VEKTOR_TREFFER}
+        order by score desc
+        limit ${limit}
+      )
+      select
+        f.entity_type as "entityType",
+        f.entity_id as "entityId",
+        d.title,
+        f.score::float8 as score,
+        f.fts_rank::int as "ftsRank",
+        f.trigram_rank::int as "trigramRank",
+        f.vector_rank::int as "vectorRank",
+        d.source_label as "sourceLabel",
+        ${
+          details
+            ? sql`
+        -- Ein Seitenbild hat keinen eigenen Text, der Metadatenauszug wäre irreführend.
+        case when d.image_source is null then
+          nullif(ts_headline('german', coalesce(nullif(d.content, ''), d.meta_text), ${tsq},
+            'StartSel=<mark>, StopSel=</mark>, MaxFragments=2, MaxWords=28, MinWords=8, FragmentDelimiter=" … "'
+          ), '')
+        end as snippet,
+        -- Gewichte im Suchvektor: A = Titel, B = Metadaten, C = Text. Spart das erneute Zerlegen.
+        ts_filter(d.tsv, '{a}') @@ ${tsq} as "titleMatch",
+        ts_filter(d.tsv, '{b}') @@ ${tsq} as "metaMatch",
+        ts_filter(d.tsv, '{c}') @@ ${tsq} as "contentMatch",`
+            : sql`
+        null::text as snippet,
+        false as "titleMatch",
+        false as "metaMatch",
+        false as "contentMatch",`
+        }
+        d.image_source is not null as "imageMatch"
+      from auswahl f
+      join search_documents d on d.id = f.best_document
+      order by f.score desc`,
+    )
+  })
+
+  const hits: SearchHit[] = rows.map((row) => {
     const matchedIn: SearchHit['matchedIn'] = []
     if (row.titleMatch || row.trigramRank !== null) matchedIn.push('titel')
     if (row.metaMatch) matchedIn.push('metadaten')

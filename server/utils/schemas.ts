@@ -240,6 +240,13 @@ export const searchSchema = z.object({
   q: z.string().max(300).default(''),
   entityTypes: csvArray(z.enum(['material', 'unterrichtsstunde', 'reihe', 'abbildung'])),
   limit: z.coerce.number().int().min(1).max(50).default(20),
+  /** In den Suchverlauf übernehmen – nur abgeschickte Suchen, nicht jeder Tastendruck. */
+  merken: booleanish,
+})
+
+export const searchHistorySchema = z.object({
+  q: z.string().trim().min(1).max(300),
+  anzahl: z.coerce.number().int().min(0).max(100_000).default(0),
 })
 
 export const savedSearchSchema = z.object({
