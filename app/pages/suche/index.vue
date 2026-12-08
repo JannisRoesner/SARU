@@ -48,6 +48,8 @@ const router = useRouter()
 const { aufruf, laeuft } = useApi()
 
 const suche = ref(String(route.query.q ?? ''))
+/** Begriff, nach dem tatsächlich gesucht wird – folgt der Eingabe mit kurzer Verzögerung. */
+const begriff = ref(suche.value.trim())
 const typen = ref<string[]>(
   typeof route.query.typ === 'string'
     ? route.query.typ.split(',').filter(Boolean)
@@ -57,21 +59,41 @@ const speichernOffen = ref(false)
 const speicherName = ref('')
 
 const query = computed(() => ({
-  q: suche.value.trim(),
+  q: begriff.value,
   entityTypes: typen.value.length ? typen.value.join(',') : undefined,
   limit: 40,
 }))
 
-const { data, status, error, refresh } = await useFetch<SuchErgebnis>('/api/search', {
-  query,
-  watch: [query],
-  immediate: Boolean(suche.value.trim()),
-})
+// Parallel laden; gesucht wird erst, wenn die Eingabe kurz ruht (nicht bei jedem Tastendruck).
+const [{ data, status, error, refresh }, { data: gespeichert, refresh: gespeichertLaden }] = await Promise.all([
+  useFetch<SuchErgebnis>('/api/search', {
+    query,
+    watch: [query],
+    immediate: Boolean(begriff.value),
+  }),
+  useFetch<GespeicherteSuche[]>('/api/search/saved', { default: () => [] }),
+])
 
-const { data: gespeichert, refresh: gespeichertLaden } = await useFetch<GespeicherteSuche[]>(
-  '/api/search/saved',
-  { default: () => [] },
-)
+/** Abgeschickte Suchen (Aufruf mit Begriff, Eingabetaste) im Verlauf merken. */
+function verlaufMerken() {
+  const q = suche.value.trim()
+  if (q.length < 2) return
+  void $fetch('/api/search/verlauf', {
+    method: 'POST',
+    body: { q, anzahl: q === begriff.value ? (data.value?.anzahl ?? 0) : 0 },
+  }).catch(() => undefined)
+}
+
+function absenden() {
+  clearTimeout(timer)
+  begriff.value = suche.value.trim()
+  syncQuery()
+  verlaufMerken()
+}
+
+onMounted(() => {
+  if (begriff.value) verlaufMerken()
+})
 
 function syncQuery() {
   void router.replace({
@@ -85,7 +107,10 @@ function syncQuery() {
 let timer: ReturnType<typeof setTimeout> | undefined
 watch(suche, () => {
   clearTimeout(timer)
-  timer = setTimeout(syncQuery, 250)
+  timer = setTimeout(() => {
+    begriff.value = suche.value.trim()
+    syncQuery()
+  }, 250)
 })
 watch(typen, syncQuery, { deep: true })
 
@@ -180,6 +205,7 @@ const { favoritSetzen } = useMaterialAktionen(() => refresh())
           v-model="suche"
           icon="magnifying-glass"
           placeholder="z. B. Photosynthese, Einstieg, Klausur …"
+          @keydown.enter="absenden"
         />
       </UiField>
     </div>

@@ -72,7 +72,10 @@ export const searchDocuments = pgTable(
     unique('search_documents_entity_chunk_uq').on(t.entityType, t.entityId, t.chunkIndex),
     index('search_documents_entity_idx').on(t.entityType, t.entityId),
     index('search_documents_tsv_idx').using('gin', t.tsv),
-    index('search_documents_title_trgm_idx').using('gin', sql`title gin_trgm_ops`),
+    // Teilindex: Die Tippfehlersuche vergleicht nur Titel von Abschnitt 0.
+    index('search_documents_title_trgm_idx')
+      .using('gin', sql`title gin_trgm_ops`)
+      .where(sql`${t.chunkIndex} = 0`),
     index('search_documents_embedding_idx').using(
       'hnsw',
       t.embedding.op('vector_cosine_ops'),

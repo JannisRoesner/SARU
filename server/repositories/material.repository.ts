@@ -92,17 +92,29 @@ export type MaterialSummary = {
 }
 
 /**
+ * KI-Metadaten für Listen: nur, was Karten anzeigen (Modell, Anbieter, geprüft).
+ * Musterlösungen tragen in `ai_meta` die vollständige strukturierte Lösung samt
+ * Render- und Prüfplan (schnell zig Kilobyte je Material) – in einer Liste mit
+ * 24 Karten bläht das die Seite um ein Vielfaches auf.
+ */
+const listAiMeta = sql`case when m.ai_meta is null then null else jsonb_strip_nulls(jsonb_build_object(
+    'provider', m.ai_meta->'provider', 'model', m.ai_meta->'model', 'reviewed', m.ai_meta->'reviewed'
+  )) end`
+
+/**
  * Aggregiert die Verknüpfungen eines Materials als JSON.
  * Zusammengefasst in einem Ausdruck, damit Liste und Detailansicht identische
- * Felder liefern und keine N+1-Abfragen entstehen.
+ * Felder liefern und keine N+1-Abfragen entstehen. Listen erhalten `aiMeta`
+ * gekürzt (siehe {@link listAiMeta}), die Detailansicht vollständig.
  */
-const summarySelection = sql`
+function summarySelectionMit(aiMeta: SQL) {
+  return sql`
   m.id,
   m.title,
   m.description,
   m.material_type      as "materialType",
   m.origin,
-  m.ai_meta            as "aiMeta",
+  ${aiMeta}            as "aiMeta",
   m.school_form        as "schoolForm",
   m.author,
   m.source,
@@ -176,6 +188,10 @@ const summarySelection = sql`
     where r.to_material_id = m.id and r.relation_type = 'gehoert_zu'
   ) as "childCount"
 `
+}
+
+const summarySelection = summarySelectionMit(sql`m.ai_meta`)
+const listSummarySelection = summarySelectionMit(listAiMeta)
 
 /**
  * Baut ein PostgreSQL-Array aus Einzelparametern.
@@ -349,7 +365,7 @@ export async function listMaterials(
   )
 
   const rows = await queryRows<MaterialSummary>(db, 
-    sql`select ${summarySelection} from materials m
+    sql`select ${listSummarySelection} from materials m
       where ${where}
       order by ${orderClause(options.sort ?? 'datum_neu', filters.ids)}
       limit ${pageSize} offset ${(page - 1) * pageSize}`,
@@ -364,7 +380,7 @@ export async function getMaterialSummaries(
 ): Promise<MaterialSummary[]> {
   if (ids.length === 0) return []
   const rows = await queryRows<MaterialSummary>(db, 
-    sql`select ${summarySelection} from materials m
+    sql`select ${listSummarySelection} from materials m
       where m.id = any(${pgArray(ids, 'uuid[]')})
       order by array_position(${pgArray(ids, 'uuid[]')}, m.id)`,
   )
@@ -629,7 +645,7 @@ export async function listLehrwerkInhalt(
 ): Promise<LehrwerkInhaltItem[]> {
   const rows = await queryRows<LehrwerkInhaltItem>(
     db,
-    sql`select ${summarySelection}, r.id as "relationId"
+    sql`select ${listSummarySelection}, r.id as "relationId"
       from materials m
       join material_relations r
         on r.from_material_id = m.id

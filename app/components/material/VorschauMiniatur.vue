@@ -37,6 +37,33 @@ const fehler = ref(false)
 const src = ref<string | null>(null)
 let objectUrl: string | null = null
 
+/**
+ * Erst laden, wenn die Kachel in die Nähe des sichtbaren Bereichs kommt. Lange Listen
+ * (Lehrwerk-Inhalt mit hunderten Dateien) würden sonst alle Miniaturen auf einmal
+ * anfordern – und der Server müsste fehlende sofort alle erzeugen.
+ */
+const wurzel = ref<HTMLElement | null>(null)
+const sichtbar = ref(false)
+let beobachter: IntersectionObserver | undefined
+
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined' || !wurzel.value) {
+    sichtbar.value = true
+    return
+  }
+  beobachter = new IntersectionObserver(
+    (eintraege) => {
+      if (eintraege.some((eintrag) => eintrag.isIntersecting)) {
+        sichtbar.value = true
+        beobachter?.disconnect()
+        beobachter = undefined
+      }
+    },
+    { rootMargin: '300px' },
+  )
+  beobachter.observe(wurzel.value)
+})
+
 const zeigtIconVorschau = computed(
   () => materialZeigtIconVorschau(props.materialType, props.fileName),
 )
@@ -98,7 +125,7 @@ async function ladeMiniatur(assetId: string) {
 }
 
 watch(
-  () => (hatMiniatur.value ? props.assetId : null),
+  () => (hatMiniatur.value && sichtbar.value ? props.assetId : null),
   (assetId) => {
     if (!assetId) {
       geladen.value = false
@@ -113,6 +140,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  beobachter?.disconnect()
   revokeObjectUrl()
 })
 </script>
@@ -120,6 +148,7 @@ onBeforeUnmount(() => {
 <template>
   <component
     :is="klickbar ? 'button' : 'div'"
+    ref="wurzel"
     type="button"
     class="vorschau-miniatur relative shrink-0 overflow-hidden rounded-md border border-line bg-surface-sunken shadow-sm"
     :class="[
