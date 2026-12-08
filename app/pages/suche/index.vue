@@ -114,6 +114,24 @@ watch(suche, () => {
 })
 watch(typen, syncQuery, { deep: true })
 
+// Eine neue Suche aus der Kopfzeile ändert nur die Adresse; die Seite bleibt
+// bestehen und muss Begriff und Typfilter von dort übernehmen.
+watch(
+  () => [route.query.q, route.query.typ],
+  ([q, typ]) => {
+    if (route.path !== '/suche') return
+    const neuerBegriff = String(q ?? '').trim()
+    const neueTypen = typeof typ === 'string' ? typ.split(',').filter(Boolean) : []
+    if (neueTypen.join(',') !== typen.value.join(',')) typen.value = neueTypen
+    // Stimmt der Begriff schon, kam die Änderung von syncQuery selbst.
+    if (neuerBegriff === begriff.value) return
+    clearTimeout(timer)
+    suche.value = neuerBegriff
+    begriff.value = neuerBegriff
+    verlaufMerken()
+  },
+)
+
 function typUmschalten(typ: string) {
   if (typen.value.includes(typ)) {
     typen.value = typen.value.filter((t) => t !== typ)
